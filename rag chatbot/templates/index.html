@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🤖Chatbot</title>
+    <meta name="description" content="AI-powered document chatbot with RAG - Upload documents and ask questions.">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <div class="app-container">
+
+        <!-- ========== SIDEBAR ========== -->
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <h2><span class="icon">🤖</span> DocuMind</h2>
+            </div>
+
+            <!-- File Upload Zone -->
+            <div class="upload-section">
+                <div class="file-drop-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
+                    <div class="drop-icon">📄</div>
+                    <p>Drop files here or <span>browse</span></p>
+                    <p>PDF, DOCX, TXT</p>
+                </div>
+                <input type="file" id="file-input" accept=".pdf,.docx,.txt">
+                <div class="selected-file-name" id="selected-file-name"></div>
+                <div class="upload-actions">
+                    <button onclick="uploadFile()" id="upload-btn">⬆ Upload</button>
+                    <button onclick="clearDB()" class="clear-btn">🗑 Clear All</button>
+                </div>
+                <span id="upload-status"></span>
+            </div>
+
+            <!-- Chat History -->
+            <div class="chat-history" id="chat-history">
+                <div class="chat-history-header">
+                    <div class="chat-history-label">Chat History</div>
+                    <button class="new-chat-small-btn" onclick="createNewChat()" title="New Chat">＋</button>
+                </div>
+                <!-- Chat items will be loaded here dynamically -->
+            </div>
+        </aside>
+
+        <!-- ========== MAIN CHAT AREA ========== -->
+        <main class="chat-area">
+
+            <!-- Mode Indicator (hidden until first response) -->
+            <span id="mode-indicator" class="status-indicator" style="display: none; position: absolute; top: 16px; right: 24px;"></span>
+
+            <!-- Chat Messages -->
+            <div id="chat-window" class="chat-window">
+                <!-- Welcome screen (shown when empty) -->
+                <div class="welcome-screen" id="welcome-screen">
+                    <div class="welcome-logo">✦</div>
+                    <h2>How can I help you today?</h2>
+                    <p>Upload a document using the sidebar, then ask me anything about it. I'll find the answers from your files.</p>
+                </div>
+            </div>
+
+            <!-- Loading indicator -->
+            <div id="loading" class="loader" style="display: none;">
+                <div class="typing-indicator">
+                    <span></span><span></span><span></span>
+                </div>
+            </div>
+
+            <!-- Input Area -->
+            <div class="input-wrapper">
+                <div class="input-container">
+                    <textarea id="question-input" rows="1" placeholder="Ask anything about your documents..."></textarea>
+
+                    <!-- Arrow Send Button -->
+                    <button onclick="askQuestion()" id="ask-btn" title="Send message">
+                        <svg viewBox="0 0 24 24">
+                            <path d="M7 11L12 6L17 11M12 18V7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="disclaimer">
+                AI can make mistakes. Verify important information from source documents.
+            </div>
+        </main>
+    </div>
+
+    <script>
+        // --- DOM References ---
+        const chatWindow = document.getElementById('chat-window');
+        const questionInput = document.getElementById('question-input');
+        const welcomeScreen = document.getElementById('welcome-screen');
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const selectedFileName = document.getElementById('selected-file-name');
+        const chatHistoryEl = document.getElementById('chat-history');
+
+        // --- Chat State ---
+        let currentChatId = null;
+        let currentMessages = [];  // [{role: "user"/"bot", text, context}]
+
+        // --- On Page Load: Load chat history ---
+        window.addEventListener('DOMContentLoaded', () => {
+            loadChatList();
+        });
+
+        
+        // CHAT HISTORY FUNCTIONS
+        
+
+        // Load all chats into sidebar
+        async function loadChatList() {
+            try {
+                const res = await fetch('/chats');
+                const chats = await res.json();
+                renderChatList(chats);
+
+                // If there are chats, load the most recent one
+                if (chats.length > 0 && !currentChatId) {
+                    loadChat(chats[0].id);
+                }
+            } catch (err) {
+                console.error("Failed to load chats:", err);
+            }
+        }
+
+        // Render chat list in sidebar
+        function renderChatList(chats) {
+            // Keep the header
+            const header = chatHistoryEl.querySelector('.chat-history-header');
+            chatHistoryEl.innerHTML = '';
+            chatHistoryEl.appendChild(header);
+
+            if (chats.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'chat-history-empty';
+                empty.textContent = 'No chats yet';
+                chatHistoryEl.appendChild(empty);
+                return;
+            }
+
+            chats.forEach(chat => {
+                const item = document.createElement('div');
+                item.className = `chat-history-item ${chat.id === currentChatId ? 'active' : ''}`;
+                item.innerHTML = `
+                    <span class="chat-title" onclick="loadChat('${chat.id}')">💬 ${chat.title}</span>
+                    <button class="chat-delete-btn" onclick="event.stopPropagation(); deleteChat('${chat.id}')" title="Delete">×</button>
+                `;
+                chatHistoryEl.appendChild(item);
+            });
+        }
+
+        // Create a new chat
+        function createNewChat() {
+            currentChatId = generateId();
+            currentMessages = [];
+            clearChatUI();
+            welcomeScreen.style.display = 'flex';
+            // Save empty chat
+            saveCurrentChat("New Chat");
+            loadChatList();
+        }
+
+        // Load a specific chat
+        async function loadChat(chatId) {
+            try {
+                const res = await fetch(`/chats/${chatId}`);
+                const data = await res.json();
+                if (data.error) return;
+
+                currentChatId = chatId;
+                currentMessages = data.messages || [];
+
+                // Render messages
+                clearChatUI();
+                if (currentMessages.length === 0) {
+                    welcomeScreen.style.display = 'flex';
+                } else {
+                    welcomeScreen.style.display = 'none';
+                    currentMessages.forEach(msg => {
+                        renderMessage(msg.text, msg.role === 'user', msg.context || null);
+                    });
+                }
+
+                // Update active state in sidebar
+                document.querySelectorAll('.chat-history-item').forEach(el => el.classList.remove('active'));
+                document.querySelectorAll('.chat-history-item').forEach(el => {
+                    if (el.querySelector(`[onclick*="${chatId}"]`)) el.classList.add('active');
+                });
+            } catch (err) {
+                console.error("Failed to load chat:", err);
+            }
+        }
+
+        // Save current chat to backend
+        async function saveCurrentChat(title) {
+            if (!currentChatId) return;
+            // Auto-generate title from first user message
+            if (!title || title === "New Chat") {
+                const firstUserMsg = currentMessages.find(m => m.role === 'user');
+                if (firstUserMsg) {
+                    title = firstUserMsg.text.substring(0, 35) + (firstUserMsg.text.length > 35 ? '...' : '');
+                } else {
+                    title = "New Chat";
+                }
+            }
+            try {
+                await fetch(`/chats/${currentChatId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ title, messages: currentMessages })
+                });
+            } catch (err) {
+                console.error("Failed to save chat:", err);
+            }
+        }
+
+        // Delete a chat
+        async function deleteChat(chatId) {
+            if (!confirm("Delete this chat?")) return;
+            try {
+                await fetch(`/chats/${chatId}`, { method: 'DELETE' });
+                if (chatId === currentChatId) {
+                    currentChatId = null;
+                    currentMessages = [];
+                    clearChatUI();
+                    welcomeScreen.style.display = 'flex';
+                }
+                loadChatList();
+            } catch (err) {
+                console.error("Failed to delete chat:", err);
+            }
+        }
+
+        // Helper: generate unique ID
+        function generateId() {
+            return 'chat-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
+        }
+
+        // Helper: clear chat UI
+        function clearChatUI() {
+            chatWindow.innerHTML = '';
+            chatWindow.appendChild(welcomeScreen);
+        }
+
+        // ========================
+        // MESSAGING FUNCTIONS
+        // ========================
+
+        // Render a message to UI (without saving to state)
+        function renderMessage(text, isUser = false, context = null) {
+            if (welcomeScreen) welcomeScreen.style.display = 'none';
+
+            const wrapper = document.createElement('div');
+            wrapper.className = `message ${isUser ? 'user-bubble' : 'bot-bubble'}`;
+
+            let contextHTML = '';
+            if (context) {
+                const ctxId = 'ctx-' + Math.random().toString(36).substr(2, 9);
+                contextHTML = `
+                    <button class="ctx-btn" onclick="document.getElementById('${ctxId}').classList.toggle('hidden')">📄 Show Source</button>
+                    <div id="${ctxId}" class="ctx-content hidden">${context}</div>
+                `;
+            }
+
+            if (isUser) {
+                wrapper.innerHTML = `
+                    <div class="message-content user-align">
+                        <div class="message-text">
+                            <div>${text}</div>
+                        </div>
+                    </div>
+                `;
+            } else {
+                wrapper.innerHTML = `
+                    <div class="message-content">
+                        <div class="message-avatar">✦</div>
+                        <div class="message-text">
+                            <div>${text}</div>
+                            ${contextHTML}
+                        </div>
+                    </div>
+                `;
+            }
+
+            chatWindow.appendChild(wrapper);
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+        }
+
+        // Add message: render + save to state + persist
+        function addMessage(text, isUser = false, context = null) {
+            renderMessage(text, isUser, context);
+            currentMessages.push({ role: isUser ? 'user' : 'bot', text, context: context || null });
+            saveCurrentChat();
+            loadChatList();  // Refresh sidebar titles
+        }
+
+        // --- Drag and Drop ---
+        ['dragenter', 'dragover'].forEach(evt => {
+            dropZone.addEventListener(evt, e => {
+                e.preventDefault();
+                dropZone.classList.add('dragover');
+            });
+        });
+
+        ['dragleave', 'drop'].forEach(evt => {
+            dropZone.addEventListener(evt, e => {
+                e.preventDefault();
+                dropZone.classList.remove('dragover');
+            });
+        });
+
+        dropZone.addEventListener('drop', e => {
+            const files = e.dataTransfer.files;
+            if (files.length > 0) {
+                fileInput.files = files;
+                selectedFileName.textContent = '📎 ' + files[0].name;
+            }
+        });
+
+        fileInput.addEventListener('change', () => {
+            if (fileInput.files[0]) {
+                selectedFileName.textContent = '📎 ' + fileInput.files[0].name;
+            }
+        });
+
+        // --- File Upload ---
+        async function uploadFile() {
+            const input = document.getElementById('file-input');
+            const status = document.getElementById('upload-status');
+            const btn = document.getElementById('upload-btn');
+            if (!input.files[0]) return alert("Please select a file first!");
+
+            const formData = new FormData();
+            formData.append('file', input.files[0]);
+            status.textContent = "⏳ Processing...";
+            btn.disabled = true;
+
+            try {
+                const response = await fetch('/upload', { method: 'POST', body: formData });
+                const data = await response.json();
+                status.textContent = data.message ? '✅ ' + data.message : '❌ ' + data.error;
+                selectedFileName.textContent = '';
+                input.value = "";
+            } catch (err) {
+                status.textContent = "❌ Upload failed.";
+            } finally {
+                btn.disabled = false;
+                setTimeout(() => { status.textContent = ''; }, 4000);
+            }
+        }
+
+        // --- Ask Question ---
+        async function askQuestion() {
+            const question = questionInput.value.trim();
+            const btn = document.getElementById('ask-btn');
+            const loader = document.getElementById('loading');
+            if (!question) return;
+
+            // Create new chat if none exists
+            if (!currentChatId) {
+                currentChatId = generateId();
+                currentMessages = [];
+            }
+
+            addMessage(question, true);
+            questionInput.value = "";
+            questionInput.style.height = 'auto';
+            loader.style.display = "flex";
+            loader.style.justifyContent = "center";
+            btn.disabled = true;
+
+            try {
+                const response = await fetch('/ask', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question: question })
+                });
+                const data = await response.json();
+
+                if (data.error) {
+                    addMessage("❌ " + data.error, false);
+                } else {
+                    addMessage(data.answer, false, data.context);
+
+                    // Update mode indicator
+                    const indicator = document.getElementById('mode-indicator');
+                    indicator.innerText = data.mode;
+                    indicator.style.display = "inline-flex";
+
+                    if (data.mode === "Online Mode") {
+                        indicator.style.backgroundColor = "rgba(16, 163, 127, 0.15)";
+                        indicator.style.color = "#10a37f";
+                    } else {
+                        indicator.style.backgroundColor = "rgba(234, 179, 8, 0.15)";
+                        indicator.style.color = "#eab308";
+                    }
+                }
+            } catch (err) {
+                addMessage("❌ Connection error. Make sure the server is running.", false);
+            } finally {
+                loader.style.display = "none";
+                btn.disabled = false;
+            }
+        }
+
+        // --- Clear All Data ---
+        async function clearDB() {
+            if (!confirm("Clear all uploaded documents and start fresh?")) return;
+            try {
+                await fetch('/clear', { method: 'POST' });
+                location.reload();
+            } catch (err) { alert("Clear failed."); }
+        }
+
+        // --- Auto-resize textarea ---
+        questionInput.addEventListener('input', function() {
+            this.style.height = 'auto';
+            this.style.height = Math.min(this.scrollHeight, 200) + 'px';
+        });
+
+        // --- Enter to send, Shift+Enter for new line ---
+        questionInput.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                askQuestion();
+            }
+        });
+    </script>
+</body>
+</html>

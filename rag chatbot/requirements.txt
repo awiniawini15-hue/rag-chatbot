@@ -1,0 +1,14 @@
+flask
+langchain
+langchain-community
+langchain-groq
+langchain-ollama
+langchain-huggingface
+sentence-transformers
+faiss-cpu
+pypdf
+docx2txt
+python-docx
+groq
+ollama
+numpy
